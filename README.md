@@ -11,7 +11,7 @@ and [Cleaning](#cleaning); more detectors are on the
 
 ## Install
 
-Requires Python **3.9+**. On older interpreters, pip automatically selects a
+Requires Python **3.10+**. On older interpreters, pip automatically selects a
 compatible older version of openstacksdk.
 
 From [PyPI](https://pypi.org/project/openstack-janitor/):

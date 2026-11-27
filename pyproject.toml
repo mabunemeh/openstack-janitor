@@ -7,7 +7,7 @@ name = "openstack-janitor"
 version = "0.8.1"
 description = "Audit an OpenStack cloud for orphaned and wasteful resources"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 license = "Apache-2.0"
 authors = [
     { name = "Mohammad AbuNemeh", email = "mabunemeh@gmail.com" },
@@ -39,7 +39,7 @@ packages = ["src/openstack_janitor"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py39"
+target-version = "py310"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
@@ -47,22 +47,21 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 [tool.ruff.lint.flake8-bugbear]
 extend-immutable-calls = ["typer.Argument", "typer.Option"]
 
-[tool.ruff.lint.pyupgrade]
-# cli.py's `Optional[...]` annotations are evaluated at runtime by Typer
-# (via typing.get_type_hints), even under `from __future__ import
-# annotations`, so they can't be rewritten to PEP 604 `X | None` syntax
-# while Python 3.9 is supported (3.9 has no runtime `|` on types).
-keep-runtime-typing = true
+[tool.ruff.lint.per-file-ignores]
+# cli.py's `Optional[...]` annotations are read at runtime by Typer. The
+# oldest Typer we allow (0.12) only unwraps `typing.Union`, so `X | None`
+# there fails with "Type not yet supported". Lift this together with a
+# higher typer floor.
+"src/openstack_janitor/cli.py" = ["UP007", "UP045"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "--cov=openstack_janitor --cov-report=term-missing --cov-fail-under=80"
 
 [tool.mypy]
-# Analyze at 3.11: the runtime supports 3.9+, but mypy 2.x only analyzes
-# 3.10+, and 3.11 is where the stdlib `tomllib` used in config.py exists (the
-# `tomli` backport branch is the <3.11 path). The type surface we exercise is
-# identical across these versions.
+# Analyze at 3.11: the runtime supports 3.10+, and 3.11 is where the stdlib
+# `tomllib` used in config.py exists (the `tomli` backport branch is the <3.11
+# path). The type surface we exercise is identical across these versions.
 python_version = "3.11"
 # Strict for the shipped package: this is the code that deletes cloud
 # resources, so it earns the full check.

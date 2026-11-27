@@ -4,6 +4,14 @@ All notable changes to this project are documented in this file. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Removed
+
+- Python 3.9 support. It reached end of life in October 2025, and GitHub's
+  current Ubuntu runners no longer provide it. Python 3.10 is now the
+  minimum; pip on 3.9 keeps installing 0.8.1.
+
 ## [0.8.1] - 2026-11-03
 
 ### Fixed
@@ -246,6 +254,7 @@ First release: the complete read-only audit story.
 - Non-admin fallback: detectors that use admin-only `all_projects` listings
   retry scoped to the caller's own project when forbidden.
 
+[Unreleased]: https://github.com/mabunemeh/openstack-janitor/compare/v0.8.1...HEAD
 [0.8.1]: https://github.com/mabunemeh/openstack-janitor/releases/tag/v0.8.1
 [0.8.0]: https://github.com/mabunemeh/openstack-janitor/releases/tag/v0.8.0
 [0.7.0]: https://github.com/mabunemeh/openstack-janitor/releases/tag/v0.7.0
