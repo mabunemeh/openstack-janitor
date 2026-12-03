@@ -503,7 +503,7 @@ def clean(
             )
             raise typer.Exit(code=2)
         if not typer.confirm("Proceed with deletion?"):
-            console.print("Aborted â€” nothing was deleted.")
+            console.print("Aborted — nothing was deleted.")
             raise typer.Exit(code=0)
 
     actions: list[CleanAction] = []
