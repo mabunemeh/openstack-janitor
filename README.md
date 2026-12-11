@@ -2,19 +2,17 @@
 
 [![CI](https://github.com/mabunemeh/openstack-janitor/actions/workflows/ci.yml/badge.svg)](https://github.com/mabunemeh/openstack-janitor/actions/workflows/ci.yml)
 
-A CLI that audits an OpenStack cloud for orphaned and wasteful resources.
+`janitor` finds orphaned and wasteful resources in an OpenStack cloud:
+unattached volumes, old snapshots, unused images, idle floating IPs and
+similar. It can report them or delete them. It is for operators and project
+owners who want to find out what is costing quota or money and clean it up.
 
-**Status: early development.** Nine detectors, a `clean` command, and
-keep-marker/min-age safety rails are working — see [Detectors](#detectors)
-and [Cleaning](#cleaning); more detectors are on the
-[roadmap](#roadmap).
+`janitor audit` only reads. `janitor clean` deletes, and deletes can't be
+undone.
 
 ## Install
 
-Requires Python **3.10+**. On older interpreters, pip automatically selects a
-compatible older version of openstacksdk.
-
-From [PyPI](https://pypi.org/project/openstack-janitor/):
+Requires Python 3.10 or later.
 
 ```sh
 pipx install openstack-janitor   # recommended for CLI use
@@ -22,8 +20,9 @@ pipx install openstack-janitor   # recommended for CLI use
 pip install openstack-janitor
 ```
 
-Standalone Linux binary — no Python needed at all. Built against glibc 2.28,
-so it runs on RHEL 8-era hosts whose system Python is too old for the package:
+There is also a standalone Linux binary that needs no Python. It is built
+against glibc 2.28, so it runs on RHEL 8-era hosts whose system Python is too
+old for the package:
 
 ```sh
 curl -LO https://github.com/mabunemeh/openstack-janitor/releases/latest/download/janitor-linux-x86_64
@@ -39,17 +38,31 @@ cd openstack-janitor
 pip install -e .
 ```
 
-> **Old distro pip (e.g. Ubuntu 22.04's pip 22.0):** source installs can fail
-> with `No module named 'packaging.licenses'` — the distro-patched pip leaks
-> the system's old `packaging` into the build environment. Installing from
-> PyPI is unaffected. For source installs, use a fresh venv with an upgraded
-> pip: `python3 -m venv .venv && .venv/bin/pip install -U pip`.
+Source installs with an old distro pip (for example pip 22.0 on Ubuntu 22.04)
+can fail with `No module named 'packaging.licenses'`, because the patched pip
+leaks the system's old `packaging` into the build. Use a fresh venv with an
+upgraded pip: `python3 -m venv .venv && .venv/bin/pip install -U pip`.
+Installing from PyPI is not affected.
 
-## Usage
+## Authentication
+
+`janitor` connects through
+[openstacksdk](https://docs.openstack.org/openstacksdk/latest/), so it accepts
+the same credentials as the `openstack` CLI:
+
+- a named cloud from `clouds.yaml`, with `--cloud my-cloud` or `OS_CLOUD`
+- the standard `OS_*` variables (`OS_AUTH_URL`, `OS_USERNAME`, `OS_PASSWORD`,
+  `OS_PROJECT_NAME` and so on) when no cloud is named
+
+The openstacksdk
+[configuration docs](https://docs.openstack.org/openstacksdk/latest/user/config/configuration.html)
+give the full lookup order.
+
+## Auditing
 
 ```sh
-janitor detectors
-janitor audit
+janitor detectors                                    # list detector names; no cloud needed
+janitor audit                                        # run every detector
 janitor audit -c my-cloud
 janitor audit -d unattached-volumes -d orphaned-ports
 janitor audit -f json > findings.json
@@ -57,23 +70,15 @@ janitor audit -f html > report.html
 janitor audit --long
 ```
 
-Short options: `-c` / `--cloud`, `-d` / `--detector`, `-C` / `--config`, `-f` / `--format`, `-h` / `--help`.
+| Option | Meaning |
+| --- | --- |
+| `-c`, `--cloud` | Named cloud from `clouds.yaml`. |
+| `-d`, `--detector` | Run only this detector. Repeatable. Default: all enabled detectors. |
+| `-f`, `--format` | `table` (default), `json` or `html`. JSON and HTML go to stdout. |
+| `-l`, `--long` | Show all extra columns in the table. |
+| `-C`, `--config` | Path to `janitor.toml`. See [Configuration](#configuration). |
 
-`--config` / `-C` points at a `janitor.toml`; without it, auto-discovery checks
-(in order) `$JANITOR_CONFIG`, `./janitor.toml`, then
-`~/.config/janitor/janitor.toml` (`$XDG_CONFIG_HOME` honoured). See
-[Configuration](#configuration).
-
-`janitor detectors` lists every registered detector (name and description)
-without connecting to a cloud. Use the names it prints with
-`audit --detector`.
-
-`--format table` (the default) prints a rich table; `json` and `html` write
-machine-readable / shareable reports to stdout.
-
-`--long` / `-l` prints all extra columns.
-
-Example output when orphaned volumes are found:
+Example:
 
 ```
 $ janitor audit --cloud my-cloud
@@ -88,16 +93,110 @@ $ echo $?
 1
 ```
 
-The **Detector** column appears when more than one detector runs (the default,
-or two or more `-d` flags). With a single `-d`, the column is omitted. Use the
-name to run `janitor clean -d <detector>`.
+The Detector column is left out when you run a single `-d`. Its value is the
+name you pass to `janitor clean -d`.
 
-`janitor audit` exits `0` when nothing is found, `1` when findings were
-reported (so it's safe to wire into a cron job or CI check), `2` if an
-unknown `--detector` name is given or `--config` names a missing/invalid
-file, and `3` if connecting to the cloud fails.
+`audit` exit codes, the same for every format, so it can run from cron or CI:
+
+| Code | Meaning |
+| --- | --- |
+| 0 | No findings. |
+| 1 | Findings were reported. |
+| 2 | Unknown `--detector`, missing or invalid config file, or every detector disabled in config. |
+| 3 | Connecting to the cloud or scanning it failed. |
+
+## Detectors
+
+| Name | Flags |
+| --- | --- |
+| `unattached-volumes` | Volumes in `available` status with no attachments. |
+| `unattached-volumes-no-snapshots` | The subset of `unattached-volumes` that also has no snapshots. Cinder won't delete a volume that still has snapshots, so these are the ones that can actually be deleted. Useful for the unnamed volumes left behind after removing VM snapshots. |
+| `unassociated-floating-ips` | Floating IPs not associated with any port. |
+| `orphaned-ports` | Ports with no device owner and no device ID. Infrastructure ports (DHCP, routers, load balancer VIPs) always have one, so they are never flagged. A port created ahead of time and not yet attached will be. |
+| `old-snapshots` | Volume snapshots older than 90 days. |
+| `shutoff-instances` | Instances in `SHUTOFF` status not updated for 30 days. The Compute API has no "shut off since" field, so the age is a lower bound: the detector can miss an instance but never flags one too early. |
+| `unused-security-groups` | Security groups attached to no port and not used as a `remote_group_id` by any rule. Each project's `default` group is skipped. |
+| `orphan-snapshot-images` | Images whose `block_device_mapping` points at a volume snapshot that no longer exists. Includes hidden images. |
+| `old-unused-images` | Private and shared images older than 180 days that nothing uses. An image is in use if a server boots from it, if it is a shelved server's snapshot (deleting it would destroy the server), or if another image names it as `kernel_id` or `ramdisk_id`. Volumes created from an image don't count. Public, community and protected images are never flagged. Shared images are flagged only when you can list every project's servers (admin), since another project might be using them. Includes hidden images. |
+
+The 90, 30 and 180 day thresholds can be changed in
+[configuration](#configuration). Age-based detectors skip resources with no
+usable timestamp. `orphaned-ports` and `unused-security-groups` have no age
+check, so they can flag something created seconds ago, such as a port in the
+middle of provisioning.
+
+## Cleaning
+
+```sh
+janitor clean -d unattached-volumes --dry-run         # preview only, deletes nothing
+janitor clean -d unattached-volumes                   # preview, then prompt before deleting
+janitor clean -d unattached-volumes --yes             # preview and delete without prompting
+janitor clean -d unattached-volumes -e vol-0001 --yes # keep specific resource IDs
+```
+
+`clean` runs the detectors once, prints the plan, and then exits
+(`--dry-run`), asks you to confirm (the default) or deletes straight away
+(`-y`, `--yes`). What gets deleted is exactly the plan it printed. A later run
+detects again from scratch.
+
+| Option | Meaning |
+| --- | --- |
+| `-d`, `--detector` | Required, repeatable. `clean` will not run every detector at once. |
+| `-e`, `--exclude` | Resource ID to keep. Repeatable. Takes IDs, not names. |
+| `--dry-run`, `--dry` | Print the plan and exit. |
+| `-y`, `--yes` | Delete without asking. Required when stdin is not a terminal, unless `--dry-run`. |
+| `--min-age-days` | Don't delete anything younger than this. Overrides `[safety].min_age_days`. |
+| `-c`, `--cloud`, `-C`, `--config` | As for `audit`. |
+
+Things to know before you delete:
+
+- An `--exclude` ID that matches no finding stops the run with an error, so a
+  typo can't leave the resource you meant to protect unprotected.
+- Deleting can create new findings. A deleted shutoff instance leaves its
+  volumes unattached. Deleted snapshots orphan the images built from them, and
+  a deleted volume-backed image leaves its volume snapshots behind
+  (`old-unused-images` lists them under `snapshot_ids`). Read each new plan
+  instead of looping `--yes`.
+- Deletes are asynchronous. Success means OpenStack accepted the request. Run
+  `janitor audit` afterwards to confirm.
+
+### Keep marker and minimum age
+
+Both are checked once, when the plan is built, and the result is shown in the
+preview.
+
+The keep marker is `janitor:keep` by default (change it with
+`[safety].keep_marker`). A resource with that tag, or with a metadata or image
+property key of that name, is never deleted and shows as `protected`. The
+match is exact and case-sensitive, so `Janitor:Keep` does not count. No flag
+overrides it. To unprotect a resource, remove the marker in the cloud, for
+example `openstack server unset --tag janitor:keep <id>` or
+`openstack volume unset --property janitor:keep <id>`.
+
+With a minimum age set (`--min-age-days` or `[safety].min_age_days`), younger
+resources show as `too-new` and are skipped. A resource with no usable creation
+time is treated as too new whenever a minimum is set.
+
+Adding the keep marker after the plan is printed does not save the resource.
+Answer "no" or press Ctrl-C, then run `clean` again.
+
+`clean` exit codes:
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Dry run finished, confirmation declined, or every delete succeeded. |
+| 1 | At least one resource was not deleted (the delete failed or the detector can't clean). The rest are still processed. |
+| 2 | Missing or unknown `--detector`, missing or invalid config file, unmatched `--exclude` ID, negative `--min-age-days`, `--dry-run` with `--yes`, or a prompt needed without a terminal. |
+| 3 | Connecting to the cloud or scanning it failed. |
+
+`protected` and `too-new` resources don't affect the exit code.
 
 ## Configuration
+
+`janitor` reads an optional `janitor.toml`. Without `-C`, it looks in
+`$JANITOR_CONFIG`, then `./janitor.toml`, then
+`$XDG_CONFIG_HOME/janitor/janitor.toml` (`~/.config/janitor/janitor.toml` by
+default).
 
 ```toml
 # janitor.toml
@@ -121,121 +220,20 @@ keep_marker = "janitor:keep"               # default; see Cleaning
 min_age_days = 7                           # default 0 (disabled)
 ```
 
-`--detector` overrides a config-disabled detector; `--exclude` is merged with
-`clean.exclude` rather than replacing it; `--min-age-days` overrides
+Command-line flags win: `-d` runs a detector even if config disables it,
+`-e` adds to `clean.exclude`, and `--min-age-days` replaces
 `[safety].min_age_days`.
 
-## Cleaning
+## Development
 
 ```sh
-janitor clean -d unattached-volumes --dry-run         # preview only, deletes nothing
-janitor clean -d unattached-volumes                   # preview, then prompt before deleting
-janitor clean -d unattached-volumes --yes             # preview and delete without prompting
-janitor clean -d unattached-volumes -e vol-0001 --yes # keep specific resource IDs
+pip install -e ".[dev]"
+ruff check .
+ruff format --check .
+mypy
+pytest
 ```
 
-`janitor clean` detects once, prints the plan for that set, then either exits
-(`--dry-run`), asks for confirmation (default), or deletes without asking
-(`--yes`). Deletes are real and irreversible: once a volume, snapshot,
-floating IP, port, security group, instance, or image is gone, it is gone.
+## License
 
-`--detector` is **required**. `clean` refuses to act on every detector at once,
-so a single command can never delete across all seven resource types.
-
-Read this before deleting:
-
-- **Some detectors have no age threshold of their own.** `orphaned-ports` and
-  `unused-security-groups` flag by state alone, so a port or group created
-  seconds ago — mid-provisioning, mid-CI-run — is a finding. Keep
-  `--detector` narrow, or lean on `--min-age-days` / the keep marker below.
-- **Within one invocation the printed plan is what gets deleted.** Detection
-  runs once; confirmation or `--yes` acts on that same set. A later `clean`
-  run re-detects from scratch.
-- **Cleaning can create new findings.** Deleting a shutoff instance leaves its
-  volumes unattached; deleting snapshots orphans the images built from them,
-  and deleting a volume-backed image leaves its volume snapshots behind
-  (`old-unused-images` lists them under `snapshot_ids`).
-  The next run will flag those. Re-read each plan rather than looping
-  `--yes` blindly.
-- **`--exclude` takes resource IDs, not names.** An `--exclude` value that
-  matches no finding aborts the run rather than being ignored, so a typo
-  cannot silently delete what it was meant to protect.
-- **Deletes are asynchronous.** A successful call means the delete was
-  accepted; verify with `janitor audit` afterwards.
-- **Non-interactive terminals need `--yes` or `--dry-run`.** Bare `clean`
-  refuses to prompt when stdin is not a TTY (for example in CI).
-
-**Safety rails**, applied before anything is deleted:
-
-- **Keep marker.** A resource tagged, or carrying a metadata/image-property
-  key, matching `janitor:keep` (configurable via `[safety].keep_marker`) is
-  never deleted — reported `protected` instead. The match is exact —
-  case-sensitive and whitespace-sensitive, so `Janitor:Keep` or
-  `janitor:keep ` will *not* protect a resource. There is deliberately no
-  flag to bypass this: to unprotect a resource, remove the marker from it
-  in the cloud, e.g. `openstack server unset --tag janitor:keep <id>` or
-  `openstack volume unset --property janitor:keep <id>`.
-- **Minimum age.** `--min-age-days` (or `[safety].min_age_days`, which the
-  flag overrides) refuses to delete anything younger than the floor —
-  reported `too-new`. A resource with no usable creation timestamp is
-  treated as too new whenever a floor is set, since what can't be dated
-  can't be proven old enough.
-
-Both rails are evaluated once, when the plan is built (printed by the
-preview), and that evaluation is what `clean` acts on — not a re-check
-right before each delete. Tagging a resource with the keep marker *after*
-its plan is printed will not save it; abort (answer "no", or Ctrl-C) and
-re-run `clean` instead.
-
-`janitor clean` exits `0` on a successful dry run, declined confirmation, or
-execute, `1` if any resource was not deleted during execute — either the
-deletion failed or the detector does not support cleaning (other resources
-are still processed; failures are isolated per resource) — `2` for a missing
-or unknown `--detector`, a missing/invalid `--config` file, an `--exclude`
-ID that matched nothing, a negative `--min-age-days`, `--dry-run` combined
-with `--yes`, or a prompt required on a non-interactive terminal, and `3`
-if connecting to the cloud
-or scanning it fails. `protected` and `too-new` resources are intentional
-outcomes, not failures, and never affect the exit code.
-
-## Detectors
-
-| Name | Flags |
-| --- | --- |
-| `unattached-volumes` | Volumes in `available` status with no attachments. |
-| `unattached-volumes-no-snapshots` | Volumes in `available` status with no attachments **and** no dependent snapshots. A narrower, safe-to-delete subset of `unattached-volumes`: Cinder refuses to delete a volume that still has snapshots, so those are excluded here. Useful for the unnamed volumes left behind after removing VM snapshots. |
-| `unassociated-floating-ips` | Floating IPs not associated with any port. |
-| `orphaned-ports` | Ports with no device owner and no device id. Infrastructure ports (DHCP, routers, load balancer VIPs) always carry one of these, so they are never flagged; a pre-created port awaiting attachment will be. |
-| `old-snapshots` | Volume snapshots older than a threshold (default 90 days). |
-| `shutoff-instances` | Instances in `SHUTOFF` status whose last update is older than a threshold (default 30 days). There is no "shutoff since" field in the Compute API, so the age is a conservative lower bound — the detector may under-report but never over-reports. |
-| `unused-security-groups` | Security groups not attached to any port and not referenced as a `remote_group_id` by any rule. The per-project `default` group is always skipped. |
-| `orphan-snapshot-images` | Glance images whose `block_device_mapping` references a Cinder volume snapshot that no longer exists. Includes hidden images. |
-| `old-unused-images` | Private and shared images older than a threshold (default 180 days) that nothing uses. An image is in use when a server boots from it, when it is a shelved server's shelve snapshot (deleting that would destroy the server), or when another image names it as `kernel_id` / `ramdisk_id`. Public, community and protected images are never flagged. Shared images are only flagged when you can list every project's servers (admin); otherwise another project could be using them unseen. Volumes created from an image do not count as using it. Includes hidden images. |
-
-Detection is always read-only — `janitor audit` never modifies anything. The
-same detectors also know how to delete what they flag, but only
-[`janitor clean --yes`](#cleaning) ever does so.
-
-Resources without a parseable timestamp are never flagged by the age-based
-detectors. Note that `orphaned-ports` and `unused-security-groups` have no age
-threshold at all, so they can flag a resource created seconds ago — see the
-warning under [Cleaning](#cleaning). `old-snapshots`, `shutoff-instances` and
-`old-unused-images` thresholds are configurable — see [Configuration](#configuration).
-
-## Authentication
-
-`openstack-janitor` uses [openstacksdk](https://docs.openstack.org/openstacksdk/latest/)
-for authentication, so anything openstacksdk understands works here too:
-
-- A named cloud from `clouds.yaml` via `--cloud my-cloud` (or the `OS_CLOUD`
-  environment variable).
-- The standard `OS_*` environment variables (`OS_AUTH_URL`, `OS_USERNAME`,
-  `OS_PASSWORD`, `OS_PROJECT_NAME`, etc.) if no cloud is specified.
-
-See the openstacksdk
-[configuration documentation](https://docs.openstack.org/openstacksdk/latest/user/config/configuration.html)
-for the full resolution order and file locations.
-
-## Roadmap
-
-- More detectors for other orphaned/wasteful resource types.
+Apache 2.0. See [LICENSE](LICENSE).
